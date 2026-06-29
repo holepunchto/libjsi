@@ -1,17 +1,19 @@
 #include <assert.h>
-#include <jsi/jsi.h>
 
 #include "../include/jsi.h"
+#include "helpers.h"
 
 int
-main () {
-  JSIPlatform platform;
+main() {
+  jsi_platform_t platform;
 
-  JSIRuntime runtime(platform);
+  jsi_env_t env(platform);
+
+  jsi_runtime_t runtime(env);
 
   jsi::Scope scope(runtime);
 
-  auto host = [&runtime] (jsi::Runtime &rt, const jsi::Value &receiver, const jsi::Value *args, size_t count) -> jsi::Value {
+  auto host = [&runtime](jsi::Runtime &rt, const jsi::Value &receiver, const jsi::Value *args, size_t count) -> jsi::Value {
     throw jsi::JSError(runtime, "nope");
   };
 

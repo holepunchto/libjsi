@@ -1,25 +1,27 @@
 #include <assert.h>
-#include <jsi/jsi.h>
 
 #include "../include/jsi.h"
+#include "helpers.h"
 
 struct HostObject : jsi::HostObject {
   jsi::Value
-  get (jsi::Runtime &runtime, const jsi::PropNameID &id) override {
+  get(jsi::Runtime &runtime, const jsi::PropNameID &id) override {
     throw jsi::JSError(runtime, "get failed");
   }
 
   void
-  set (jsi::Runtime &runtime, const jsi::PropNameID &id, const jsi::Value &value) override {
+  set(jsi::Runtime &runtime, const jsi::PropNameID &id, const jsi::Value &value) override {
     throw jsi::JSError(runtime, "set failed");
   }
 };
 
 int
-main () {
-  JSIPlatform platform;
+main() {
+  jsi_platform_t platform;
 
-  JSIRuntime runtime(platform);
+  jsi_env_t env(platform);
+
+  jsi_runtime_t runtime(env);
 
   jsi::Scope scope(runtime);
 

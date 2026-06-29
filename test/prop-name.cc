@@ -1,12 +1,15 @@
 #include <assert.h>
 
 #include "../include/jsi.h"
+#include "helpers.h"
 
 int
-main () {
-  JSIPlatform platform;
+main() {
+  jsi_platform_t platform;
 
-  JSIRuntime runtime(platform);
+  jsi_env_t env(platform);
+
+  jsi_runtime_t runtime(env);
 
   jsi::Scope scope(runtime);
 
