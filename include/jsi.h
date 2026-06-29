@@ -53,16 +53,32 @@ struct jsi_runtime_t : jsi::Runtime {
     const std::shared_ptr<const jsi::Buffer> &buffer,
     std::string file
   ) override {
-    return std::make_shared<jsi_prepared_script_t>(buffer, file);
+    int err;
+
+    js_value_t *source;
+    err = js_create_string_utf8(env, buffer->data(), buffer->size(), &source);
+    if (err < 0) throw lastException();
+
+    js_script_t *script;
+    err = js_prepare_script(env, file.data(), file.length(), 0, source, &script);
+    if (err < 0) throw lastException();
+
+    return std::make_shared<jsi_prepared_script_t>(env, script);
   }
 
   jsi::Value
   evaluatePreparedJavaScript(
     const std::shared_ptr<const jsi::PreparedJavaScript> &js
   ) override {
+    int err;
+
     auto prepared = static_cast<const jsi_prepared_script_t *>(js.get());
 
-    return evaluateJavaScript(prepared->buffer, prepared->file);
+    js_value_t *result;
+    err = js_run_prepared_script(env, prepared->script, &result);
+    if (err < 0) throw lastException();
+
+    return as(result);
   }
 
   void
@@ -1243,14 +1259,21 @@ private:
   }
 
   struct jsi_prepared_script_t : jsi::PreparedJavaScript {
-    std::shared_ptr<const jsi::Buffer> buffer;
-    std::string file;
+    js_env_t *env;
+    js_script_t *script;
 
-    jsi_prepared_script_t(std::shared_ptr<const jsi::Buffer> buffer, std::string file)
-        : buffer(buffer),
-          file(file) {}
+    jsi_prepared_script_t(js_env_t *env, js_script_t *script)
+        : env(env),
+          script(script) {}
 
     jsi_prepared_script_t(const jsi_prepared_script_t &) = delete;
+
+    ~jsi_prepared_script_t() override {
+      int err;
+
+      err = js_delete_script(env, script);
+      assert(err == 0);
+    }
 
     jsi_prepared_script_t &
     operator=(const jsi_prepared_script_t &) = delete;
