@@ -1,3 +1,3 @@
 #include "../include/jsi.h"
 
-JSIInstrumentation JSIInstrumentation::instance;
+jsi_runtime_t::jsi_instrumentation_t jsi_runtime_t::jsi_instrumentation_t::instance;

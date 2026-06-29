@@ -1,13 +1,14 @@
 #include <assert.h>
 
 #include "../include/jsi.h"
+#include "helpers.h"
 
 bool getCalled = false;
 bool setCalled = false;
 
 struct HostObject : jsi::HostObject {
   jsi::Value
-  get (jsi::Runtime &runtime, const jsi::PropNameID &id) override {
+  get(jsi::Runtime &runtime, const jsi::PropNameID &id) override {
     getCalled = true;
 
     assert(id.utf8(runtime) == "foo");
@@ -16,7 +17,7 @@ struct HostObject : jsi::HostObject {
   }
 
   void
-  set (jsi::Runtime &runtime, const jsi::PropNameID &id, const jsi::Value &value) override {
+  set(jsi::Runtime &runtime, const jsi::PropNameID &id, const jsi::Value &value) override {
     setCalled = true;
 
     assert(id.utf8(runtime) == "foo");
@@ -26,10 +27,12 @@ struct HostObject : jsi::HostObject {
 };
 
 int
-main () {
-  JSIPlatform platform;
+main() {
+  jsi_platform_t platform;
 
-  JSIRuntime runtime(platform);
+  jsi_env_t env(platform);
+
+  jsi_runtime_t runtime(env);
 
   jsi::Scope scope(runtime);
 

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <chrono>
-#include <deque>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -20,139 +19,16 @@
 
 namespace jsi = facebook::jsi;
 
-struct JSIInstrumentation : jsi::Instrumentation {
-  static JSIInstrumentation instance;
-
-  std::string
-  getRecordedGCStats() override {
-    return "";
-  }
-
-  std::unordered_map<std::string, int64_t>
-  getHeapInfo(bool) override {
-    return std::unordered_map<std::string, int64_t>{};
-  }
-
-  void
-  collectGarbage(std::string) override {}
-
-  void
-  startTrackingHeapObjectStackTraces(
-    std::function<void(
-      uint64_t,
-      std::chrono::microseconds,
-      std::vector<HeapStatsUpdate>
-    )>
-  ) override {}
-
-  void
-  stopTrackingHeapObjectStackTraces() override {}
-
-  void
-  startHeapSampling(size_t) override {}
-
-  void
-  stopHeapSampling(std::ostream &) override {}
-
-  void
-  createSnapshotToFile(const std::string &, const HeapSnapshotOptions &options = {false}) override {}
-
-  void
-  createSnapshotToStream(std::ostream &, const HeapSnapshotOptions &options = {false}) override {}
-
-  std::string
-  flushAndDisableBridgeTrafficTrace() override {
-    std::abort();
-  }
-
-  void
-  writeBasicBlockProfileTraceToFile(const std::string &) const override {
-    std::abort();
-  }
-
-  void
-  dumpProfilerSymbolsToFile(const std::string &) const override {
-    std::abort();
-  }
-};
-
-struct JSIPlatform {
-  uv_loop_t loop;
-  js_platform_t *platform;
-
-  JSIPlatform() {
-    int err;
-
-    err = uv_loop_init(&loop);
-    assert(err == 0);
-
-    err = js_create_platform(&loop, nullptr, &platform);
-    assert(err == 0);
-  }
-
-  JSIPlatform(const JSIPlatform &) = delete;
-
-  ~JSIPlatform() {
-    int err;
-
-    err = js_destroy_platform(platform);
-    assert(err == 0);
-
-    do {
-      err = uv_loop_close(&loop);
-
-      if (err == UV_EBUSY) {
-        uv_run(&loop, UV_RUN_DEFAULT);
-      }
-    } while (err == UV_EBUSY);
-
-    assert(err == 0);
-  }
-
-  JSIPlatform &
-  operator=(const JSIPlatform &) = delete;
-};
-
-struct JSIRuntime : jsi::Runtime {
-  uv_loop_t loop;
-  js_platform_t *platform;
+struct jsi_runtime_t : jsi::Runtime {
   js_env_t *env;
 
-  JSIRuntime(js_platform_t *platform)
-      : platform(platform) {
-    int err;
+  jsi_runtime_t(js_env_t *env)
+      : env(env) {}
 
-    err = uv_loop_init(&loop);
-    assert(err == 0);
+  jsi_runtime_t(const jsi_runtime_t &) = delete;
 
-    err = js_create_env(&loop, this->platform, nullptr, &env);
-    assert(err == 0);
-  }
-
-  JSIRuntime(const JSIPlatform &platform)
-      : JSIRuntime(platform.platform) {}
-
-  JSIRuntime(const JSIRuntime &) = delete;
-
-  ~JSIRuntime() override {
-    int err;
-
-    err = js_destroy_env(env);
-    assert(err == 0);
-
-    do {
-      err = uv_loop_close(&loop);
-
-      if (err == UV_EBUSY) {
-        uv_run(&loop, UV_RUN_DEFAULT);
-      }
-    } while (err == UV_EBUSY);
-
-    assert(err == 0);
-  }
-
-  JSIRuntime &
-  operator=(const JSIRuntime &) = delete;
+  jsi_runtime_t &
+  operator=(const jsi_runtime_t &) = delete;
 
   jsi::Value
   evaluateJavaScript(
@@ -177,33 +53,28 @@ struct JSIRuntime : jsi::Runtime {
     const std::shared_ptr<const jsi::Buffer> &buffer,
     std::string file
   ) override {
-    return std::make_shared<JSIPreparedJavaScript>(buffer, file);
+    return std::make_shared<jsi_prepared_script_t>(buffer, file);
   }
 
   jsi::Value
   evaluatePreparedJavaScript(
     const std::shared_ptr<const jsi::PreparedJavaScript> &js
   ) override {
-    auto prepared = static_cast<const JSIPreparedJavaScript *>(js.get());
+    auto prepared = static_cast<const jsi_prepared_script_t *>(js.get());
 
     return evaluateJavaScript(prepared->buffer, prepared->file);
   }
 
   void
   queueMicrotask(const jsi::Function &callback) override {
-    microtask_queue.emplace_back(callback.getFunction(*this));
+    int err;
+
+    err = js_queue_microtask(env, as(callback));
+    if (err < 0) throw lastException();
   }
 
   bool
   drainMicrotasks(int maxMicrotasksHint = -1) override {
-    while (!microtask_queue.empty()) {
-      auto callback = std::move(microtask_queue.front());
-
-      microtask_queue.pop_front();
-
-      callback.call(*this);
-    }
-
     return true; // Happens automatically at the JavaScript/C boundary
   }
 
@@ -222,6 +93,10 @@ struct JSIRuntime : jsi::Runtime {
   description() override {
     int err;
 
+    js_platform_t *platform;
+    err = js_get_env_platform(env, &platform);
+    assert(err == 0);
+
     const char *identifier;
     err = js_get_platform_identifier(platform, &identifier);
     if (err < 0) throw lastException();
@@ -236,33 +111,32 @@ struct JSIRuntime : jsi::Runtime {
 
   jsi::Instrumentation &
   instrumentation() override {
-    return JSIInstrumentation::instance;
+    return jsi_instrumentation_t::instance;
   }
 
-protected:
   PointerValue *
   cloneSymbol(const PointerValue *pv) override {
-    return new JSIPointerValue(env, as<JSIPointerValue>(pv)->ref);
+    return new jsi_pointer_value_t(env, as<jsi_pointer_value_t>(pv)->ref);
   }
 
   PointerValue *
   cloneBigInt(const PointerValue *pv) override {
-    return new JSIPointerValue(env, as<JSIPointerValue>(pv)->ref);
+    return new jsi_pointer_value_t(env, as<jsi_pointer_value_t>(pv)->ref);
   }
 
   PointerValue *
   cloneString(const PointerValue *pv) override {
-    return new JSIPointerValue(env, as<JSIPointerValue>(pv)->ref);
+    return new jsi_pointer_value_t(env, as<jsi_pointer_value_t>(pv)->ref);
   }
 
   PointerValue *
   cloneObject(const PointerValue *pv) override {
-    return new JSIPointerValue(env, as<JSIPointerValue>(pv)->ref);
+    return new jsi_pointer_value_t(env, as<jsi_pointer_value_t>(pv)->ref);
   }
 
   PointerValue *
   clonePropNameID(const PointerValue *pv) override {
-    return new JSIPointerValue(env, as<JSIPointerValue>(pv)->ref);
+    return new jsi_pointer_value_t(env, as<jsi_pointer_value_t>(pv)->ref);
   }
 
   jsi::PropNameID
@@ -288,6 +162,17 @@ protected:
   }
 
   jsi::PropNameID
+  createPropNameIDFromUtf16(const char16_t *str, size_t len) override {
+    int err;
+
+    js_value_t *value;
+    err = js_create_string_utf16le(env, reinterpret_cast<const utf16_t *>(str), len, &value);
+    if (err < 0) throw lastException();
+
+    return make<jsi::PropNameID>(value);
+  }
+
+  jsi::PropNameID
   createPropNameIDFromString(const jsi::String &str) override {
     return Runtime::make<jsi::PropNameID>(cloneString(getPointerValue(str)));
   }
@@ -299,7 +184,19 @@ protected:
 
   std::string
   utf8(const jsi::PropNameID &prop) override {
-    return as<JSIPointerValue>(prop)->toString(*this);
+    return as<jsi_pointer_value_t>(prop)->toString(*this);
+  }
+
+  std::u16string
+  utf16(const jsi::PropNameID &prop) override {
+    return toUtf16(as(prop));
+  }
+
+  void
+  getPropNameIdData(const jsi::PropNameID &prop, void *ctx, void (*cb)(void *ctx, bool ascii, const void *data, size_t num)) override {
+    auto str = toUtf16(as(prop));
+
+    cb(ctx, false, str.data(), str.size());
   }
 
   bool
@@ -401,9 +298,43 @@ protected:
     return make<jsi::String>(value);
   }
 
+  jsi::String
+  createStringFromUtf16(const char16_t *str, size_t len) override {
+    int err;
+
+    js_value_t *value;
+    err = js_create_string_utf16le(env, reinterpret_cast<const utf16_t *>(str), len, &value);
+    if (err < 0) throw lastException();
+
+    return make<jsi::String>(value);
+  }
+
   std::string
   utf8(const jsi::String &string) override {
-    return as<JSIPointerValue>(string)->toString(*this);
+    return as<jsi_pointer_value_t>(string)->toString(*this);
+  }
+
+  std::u16string
+  utf16(const jsi::String &string) override {
+    return toUtf16(as(string));
+  }
+
+  size_t
+  length(const jsi::String &string) override {
+    int err;
+
+    size_t len;
+    err = js_get_value_string_utf16le(env, as(string), nullptr, 0, &len);
+    if (err < 0) throw lastException();
+
+    return len;
+  }
+
+  void
+  getStringData(const jsi::String &string, void *ctx, void (*cb)(void *ctx, bool ascii, const void *data, size_t num)) override {
+    auto str = toUtf16(as(string));
+
+    cb(ctx, false, str.data(), str.size());
   }
 
   jsi::Value
@@ -426,25 +357,36 @@ protected:
   }
 
   jsi::Object
+  createObjectWithPrototype(const jsi::Value &prototype) override {
+    int err;
+
+    js_value_t *result;
+    err = js_create_object_with_prototype(env, as(prototype), &result);
+    if (err < 0) throw lastException();
+
+    return make<jsi::Object>(result);
+  }
+
+  jsi::Object
   createObject(std::shared_ptr<jsi::HostObject> object) override {
     int err;
 
-    auto ref = new JSIHostObjectReference(*this, std::move(object));
+    auto ref = new jsi_host_object_reference_t(*this, std::move(object));
 
     js_delegate_callbacks_t callbacks = {
-      .get = JSIHostObjectReference::get,
-      .set = JSIHostObjectReference::set,
-      .own_keys = JSIHostObjectReference::ownKeys,
+      .get = jsi_host_object_reference_t::get,
+      .set = jsi_host_object_reference_t::set,
+      .own_keys = jsi_host_object_reference_t::ownKeys,
     };
 
     js_value_t *result;
-    err = js_create_delegate(env, &callbacks, ref, finalize<JSIHostObjectReference>, ref, &result);
+    err = js_create_delegate(env, &callbacks, ref, finalize<jsi_host_object_reference_t>, ref, &result);
     if (err < 0) throw lastException();
 
     err = js_wrap(env, result, ref, nullptr, nullptr, nullptr);
     assert(err == 0);
 
-    err = js_add_type_tag(env, result, &JSIHostObjectReference::tag);
+    err = js_add_type_tag(env, result, &jsi_host_object_reference_t::tag);
     assert(err == 0);
 
     return make<jsi::Object>(result);
@@ -454,7 +396,7 @@ protected:
   getHostObject(const jsi::Object &object) override {
     int err;
 
-    JSIHostObjectReference *ref;
+    jsi_host_object_reference_t *ref;
     err = js_unwrap(env, as(object), reinterpret_cast<void **>(&ref));
     assert(err == 0);
 
@@ -465,7 +407,7 @@ protected:
   getHostFunction(const jsi::Function &function) override {
     int err;
 
-    JSIHostFunctionReference *ref;
+    jsi_host_function_reference_t *ref;
     err = js_unwrap(env, as(function), reinterpret_cast<void **>(&ref));
     assert(err == 0);
 
@@ -477,7 +419,7 @@ protected:
     int err;
 
     bool result;
-    err = js_check_type_tag(env, as(object), &JSINativeStateReference::tag, &result);
+    err = js_check_type_tag(env, as(object), &jsi_native_state_reference_t::tag, &result);
     assert(err == 0);
 
     return result;
@@ -487,7 +429,7 @@ protected:
   getNativeState(const jsi::Object &object) override {
     int err;
 
-    JSINativeStateReference *ref;
+    jsi_native_state_reference_t *ref;
     err = js_unwrap(env, as(object), reinterpret_cast<void **>(&ref));
     assert(err == 0);
 
@@ -498,14 +440,14 @@ protected:
   setNativeState(const jsi::Object &object, std::shared_ptr<jsi::NativeState> state) override {
     int err;
 
-    auto ref = new JSINativeStateReference(std::move(state));
+    auto ref = new jsi_native_state_reference_t(std::move(state));
 
     auto result = as(object);
 
-    err = js_wrap(env, result, ref, finalize<JSINativeStateReference>, ref, nullptr);
+    err = js_wrap(env, result, ref, finalize<jsi_native_state_reference_t>, ref, nullptr);
     if (err < 0) throw lastException();
 
-    err = js_add_type_tag(env, result, &JSINativeStateReference::tag);
+    err = js_add_type_tag(env, result, &jsi_native_state_reference_t::tag);
     assert(err == 0);
   }
 
@@ -522,6 +464,17 @@ protected:
 
   jsi::Value
   getProperty(const jsi::Object &object, const jsi::String &key) override {
+    int err;
+
+    js_value_t *value;
+    err = js_get_property(env, as(object), as(key), &value);
+    if (err < 0) throw lastException();
+
+    return as(value);
+  }
+
+  jsi::Value
+  getProperty(const jsi::Object &object, const jsi::Value &key) override {
     int err;
 
     js_value_t *value;
@@ -553,6 +506,17 @@ protected:
     return result;
   }
 
+  bool
+  hasProperty(const jsi::Object &object, const jsi::Value &key) override {
+    int err;
+
+    bool result;
+    err = js_has_property(env, as(object), as(key), &result);
+    if (err < 0) throw lastException();
+
+    return result;
+  }
+
   void
   setPropertyValue(const jsi::Object &object, const jsi::PropNameID &key, const jsi::Value &value) override {
     int err;
@@ -568,6 +532,41 @@ protected:
 
     bool result;
     err = js_set_property(env, as(object), as(key), as(value));
+    if (err < 0) throw lastException();
+  }
+
+  void
+  setPropertyValue(const jsi::Object &object, const jsi::Value &key, const jsi::Value &value) override {
+    int err;
+
+    err = js_set_property(env, as(object), as(key), as(value));
+    if (err < 0) throw lastException();
+  }
+
+  void
+  deleteProperty(const jsi::Object &object, const jsi::PropNameID &key) override {
+    int err;
+
+    bool result;
+    err = js_delete_property(env, as(object), as(key), &result);
+    if (err < 0) throw lastException();
+  }
+
+  void
+  deleteProperty(const jsi::Object &object, const jsi::String &key) override {
+    int err;
+
+    bool result;
+    err = js_delete_property(env, as(object), as(key), &result);
+    if (err < 0) throw lastException();
+  }
+
+  void
+  deleteProperty(const jsi::Object &object, const jsi::Value &key) override {
+    int err;
+
+    bool result;
+    err = js_delete_property(env, as(object), as(key), &result);
     if (err < 0) throw lastException();
   }
 
@@ -594,6 +593,28 @@ protected:
   }
 
   bool
+  isTypedArray(const jsi::Object &object) const override {
+    int err;
+
+    bool result;
+    err = js_is_typedarray(env, as(object), &result);
+    assert(err == 0);
+
+    return result;
+  }
+
+  bool
+  isUint8Array(const jsi::Object &object) const override {
+    int err;
+
+    bool result;
+    err = js_is_uint8array(env, as(object), &result);
+    assert(err == 0);
+
+    return result;
+  }
+
+  bool
   isFunction(const jsi::Object &object) const override {
     int err;
 
@@ -609,7 +630,7 @@ protected:
     int err;
 
     bool result;
-    err = js_check_type_tag(env, as(object), &JSIHostObjectReference::tag, &result);
+    err = js_check_type_tag(env, as(object), &jsi_host_object_reference_t::tag, &result);
     assert(err == 0);
 
     return result;
@@ -620,7 +641,7 @@ protected:
     int err;
 
     bool result;
-    err = js_check_type_tag(env, as(function), &JSIHostFunctionReference::tag, &result);
+    err = js_check_type_tag(env, as(function), &jsi_host_function_reference_t::tag, &result);
     assert(err == 0);
 
     return result;
@@ -662,10 +683,10 @@ protected:
   createArrayBuffer(std::shared_ptr<jsi::MutableBuffer> buffer) override {
     int err;
 
-    auto ref = new JSIArrayBufferReference(std::move(buffer));
+    auto ref = new jsi_arraybuffer_reference(std::move(buffer));
 
     js_value_t *value;
-    err = js_create_external_arraybuffer(env, ref->buffer->data(), ref->buffer->size(), finalize<JSIArrayBufferReference>, ref, &value);
+    err = js_create_external_arraybuffer(env, ref->buffer->data(), ref->buffer->size(), finalize<jsi_arraybuffer_reference>, ref, &value);
     if (err < 0) throw lastException();
 
     return make<jsi::ArrayBuffer>(value);
@@ -704,6 +725,22 @@ protected:
     return data;
   }
 
+  bool
+  detached(const jsi::ArrayBuffer &arraybuffer) override {
+    int err;
+
+    bool result;
+    err = js_is_detached_arraybuffer(env, as(arraybuffer), &result);
+    if (err < 0) throw lastException();
+
+    return result;
+  }
+
+  std::shared_ptr<jsi::MutableBuffer>
+  tryGetMutableBuffer(const jsi::ArrayBuffer &arraybuffer) override {
+    return std::make_shared<jsi_arraybuffer_view_t>(env, as(arraybuffer));
+  }
+
   jsi::Value
   getValueAtIndex(const jsi::Array &array, size_t i) override {
     int err;
@@ -723,22 +760,110 @@ protected:
     if (err < 0) throw lastException();
   }
 
+  size_t
+  push(const jsi::Array &array, const jsi::Value *elements, size_t count) override {
+    int err;
+
+    uint32_t len;
+    err = js_get_array_length(env, as(array), &len);
+    if (err < 0) throw lastException();
+
+    for (size_t i = 0; i < count; i++) {
+      err = js_set_element(env, as(array), len + i, as(elements[i]));
+      if (err < 0) throw lastException();
+    }
+
+    return len + count;
+  }
+
+  jsi::ArrayBuffer
+  buffer(const jsi::TypedArray &typedarray) override {
+    int err;
+
+    js_value_t *arraybuffer;
+    err = js_get_typedarray_info(env, as(typedarray), nullptr, nullptr, nullptr, &arraybuffer, nullptr);
+    if (err < 0) throw lastException();
+
+    return make<jsi::ArrayBuffer>(arraybuffer);
+  }
+
+  size_t
+  byteOffset(const jsi::TypedArray &typedarray) override {
+    int err;
+
+    size_t offset;
+    err = js_get_typedarray_info(env, as(typedarray), nullptr, nullptr, nullptr, nullptr, &offset);
+    if (err < 0) throw lastException();
+
+    return offset;
+  }
+
+  size_t
+  byteLength(const jsi::TypedArray &typedarray) override {
+    int err;
+
+    js_typedarray_type_t type;
+    size_t len;
+    err = js_get_typedarray_info(env, as(typedarray), &type, nullptr, &len, nullptr, nullptr);
+    if (err < 0) throw lastException();
+
+    return len * elementSize(type);
+  }
+
+  size_t
+  length(const jsi::TypedArray &typedarray) override {
+    int err;
+
+    size_t len;
+    err = js_get_typedarray_info(env, as(typedarray), nullptr, nullptr, &len, nullptr, nullptr);
+    if (err < 0) throw lastException();
+
+    return len;
+  }
+
+  jsi::Uint8Array
+  createUint8Array(size_t length) override {
+    int err;
+
+    void *data;
+    js_value_t *arraybuffer;
+    err = js_create_arraybuffer(env, length, &data, &arraybuffer);
+    if (err < 0) throw lastException();
+
+    js_value_t *value;
+    err = js_create_typedarray(env, js_uint8array, length, arraybuffer, 0, &value);
+    if (err < 0) throw lastException();
+
+    return make<jsi::Uint8Array>(value);
+  }
+
+  jsi::Uint8Array
+  createUint8Array(const jsi::ArrayBuffer &buffer, size_t offset, size_t length) override {
+    int err;
+
+    js_value_t *value;
+    err = js_create_typedarray(env, js_uint8array, length, as(buffer), offset, &value);
+    if (err < 0) throw lastException();
+
+    return make<jsi::Uint8Array>(value);
+  }
+
   jsi::Function
   createFunctionFromHostFunction(const jsi::PropNameID &name, unsigned int argc, jsi::HostFunctionType function) override {
     int err;
 
-    auto ref = new JSIHostFunctionReference(*this, function);
+    auto ref = new jsi_host_function_reference_t(*this, function);
 
-    auto str = as<JSIPointerValue>(name)->toString(*this);
+    auto str = as<jsi_pointer_value_t>(name)->toString(*this);
 
     js_value_t *result;
-    err = js_create_function(env, str.data(), str.length(), JSIHostFunctionReference::call, ref, &result);
+    err = js_create_function(env, str.data(), str.length(), jsi_host_function_reference_t::call, ref, &result);
     if (err < 0) throw lastException();
 
-    err = js_wrap(env, result, ref, finalize<JSIHostFunctionReference>, ref, nullptr);
+    err = js_wrap(env, result, ref, finalize<jsi_host_function_reference_t>, ref, nullptr);
     assert(err == 0);
 
-    err = js_add_type_tag(env, result, &JSIHostFunctionReference::tag);
+    err = js_add_type_tag(env, result, &jsi_host_function_reference_t::tag);
     assert(err == 0);
 
     return make<jsi::Function>(result);
@@ -849,8 +974,120 @@ protected:
   void
   setExternalMemoryPressure(const jsi::Object &obj, size_t amount) override {}
 
+  void
+  setPrototypeOf(const jsi::Object &object, const jsi::Value &prototype) override {
+    int err;
+
+    err = js_set_prototype(env, as(object), as(prototype));
+    if (err < 0) throw lastException();
+  }
+
+  jsi::Value
+  getPrototypeOf(const jsi::Object &object) override {
+    int err;
+
+    js_value_t *value;
+    err = js_get_prototype(env, as(object), &value);
+    if (err < 0) throw lastException();
+
+    return as(value);
+  }
+
+  jsi::Value
+  createError(const jsi::String &message) override {
+    int err;
+
+    js_value_t *value;
+    err = js_create_error(env, nullptr, as(message), &value);
+    if (err < 0) throw lastException();
+
+    return as(value);
+  }
+
+  jsi::Value
+  createRangeError(const jsi::String &message) override {
+    int err;
+
+    js_value_t *value;
+    err = js_create_range_error(env, nullptr, as(message), &value);
+    if (err < 0) throw lastException();
+
+    return as(value);
+  }
+
+  jsi::Value
+  createReferenceError(const jsi::String &message) override {
+    int err;
+
+    js_value_t *value;
+    err = js_create_reference_error(env, nullptr, as(message), &value);
+    if (err < 0) throw lastException();
+
+    return as(value);
+  }
+
+  jsi::Value
+  createSyntaxError(const jsi::String &message) override {
+    int err;
+
+    js_value_t *value;
+    err = js_create_syntax_error(env, nullptr, as(message), &value);
+    if (err < 0) throw lastException();
+
+    return as(value);
+  }
+
+  jsi::Value
+  createTypeError(const jsi::String &message) override {
+    int err;
+
+    js_value_t *value;
+    err = js_create_type_error(env, nullptr, as(message), &value);
+    if (err < 0) throw lastException();
+
+    return as(value);
+  }
+
 private:
-  std::deque<jsi::Function> microtask_queue;
+  static constexpr size_t
+  elementSize(js_typedarray_type_t type) {
+    switch (type) {
+    case js_int8array:
+    case js_uint8array:
+    case js_uint8clampedarray:
+      return 1;
+    case js_int16array:
+    case js_uint16array:
+    case js_float16array:
+      return 2;
+    case js_int32array:
+    case js_uint32array:
+    case js_float32array:
+      return 4;
+    case js_float64array:
+    case js_bigint64array:
+    case js_biguint64array:
+      return 8;
+    }
+
+    return 1;
+  }
+
+  inline std::u16string
+  toUtf16(js_value_t *value) {
+    int err;
+
+    size_t len;
+    err = js_get_value_string_utf16le(env, value, nullptr, 0, &len);
+    if (err < 0) throw lastException();
+
+    std::u16string str(len, 0);
+
+    err = js_get_value_string_utf16le(env, value, reinterpret_cast<utf16_t *>(str.data()), len, nullptr);
+    assert(err == 0);
+
+    return std::move(str);
+  }
 
   template <typename T>
   static void
@@ -861,13 +1098,13 @@ private:
   template <typename T>
   inline T
   make(js_value_t *value) const {
-    return Runtime::make<T>(new JSIPointerValue(env, value));
+    return Runtime::make<T>(new jsi_pointer_value_t(env, value));
   }
 
   template <>
   inline jsi::WeakObject
   make(js_value_t *value) const {
-    return Runtime::make<jsi::WeakObject>(new JSIWeakPointerValue(env, value));
+    return Runtime::make<jsi::WeakObject>(new jsi_weak_pointer_value_t(env, value));
   }
 
   template <typename T>
@@ -889,7 +1126,7 @@ private:
 
   inline js_value_t *
   as(const PointerValue *pv) const {
-    return as<JSIPointerValue>(pv)->value();
+    return as<jsi_pointer_value_t>(pv)->value();
   }
 
   inline js_value_t *
@@ -1005,25 +1242,25 @@ private:
     return jsi::JSError(*this, as(error));
   }
 
-  struct JSIPreparedJavaScript : jsi::PreparedJavaScript {
+  struct jsi_prepared_script_t : jsi::PreparedJavaScript {
     std::shared_ptr<const jsi::Buffer> buffer;
     std::string file;
 
-    JSIPreparedJavaScript(std::shared_ptr<const jsi::Buffer> buffer, std::string file)
+    jsi_prepared_script_t(std::shared_ptr<const jsi::Buffer> buffer, std::string file)
         : buffer(buffer),
           file(file) {}
 
-    JSIPreparedJavaScript(const JSIPreparedJavaScript &) = delete;
+    jsi_prepared_script_t(const jsi_prepared_script_t &) = delete;
 
-    JSIPreparedJavaScript &
-    operator=(const JSIPreparedJavaScript &) = delete;
+    jsi_prepared_script_t &
+    operator=(const jsi_prepared_script_t &) = delete;
   };
 
-  struct JSIPointerValue : PointerValue {
+  struct jsi_pointer_value_t : jsi::IRuntime::PointerValue {
     js_env_t *env;
     js_ref_t *ref;
 
-    JSIPointerValue(js_env_t *env, js_value_t *value)
+    jsi_pointer_value_t(js_env_t *env, js_value_t *value)
         : env(env) {
       int err;
 
@@ -1031,7 +1268,7 @@ private:
       assert(err == 0);
     }
 
-    JSIPointerValue(js_env_t *env, js_ref_t *ref)
+    jsi_pointer_value_t(js_env_t *env, js_ref_t *ref)
         : env(env),
           ref(ref) {
       int err;
@@ -1040,9 +1277,9 @@ private:
       assert(err == 0);
     }
 
-    JSIPointerValue(const JSIPointerValue &) = delete;
+    jsi_pointer_value_t(const jsi_pointer_value_t &) = delete;
 
-    ~JSIPointerValue() override {
+    ~jsi_pointer_value_t() override {
       int err;
 
       uint32_t refs;
@@ -1055,8 +1292,8 @@ private:
       }
     }
 
-    JSIPointerValue &
-    operator=(const JSIPointerValue &) = delete;
+    jsi_pointer_value_t &
+    operator=(const jsi_pointer_value_t &) = delete;
 
     inline js_value_t *
     value() const {
@@ -1070,7 +1307,7 @@ private:
     }
 
     inline std::string
-    toString(JSIRuntime &runtime) const {
+    toString(jsi_runtime_t &runtime) const {
       int err;
 
       auto value = this->value();
@@ -1097,11 +1334,11 @@ private:
     }
   };
 
-  struct JSIWeakPointerValue : PointerValue {
+  struct jsi_weak_pointer_value_t : jsi::IRuntime::PointerValue {
     js_env_t *env;
     js_ref_t *ref;
 
-    JSIWeakPointerValue(js_env_t *env, js_value_t *value)
+    jsi_weak_pointer_value_t(js_env_t *env, js_value_t *value)
         : env(env) {
       int err;
 
@@ -1109,17 +1346,17 @@ private:
       assert(err == 0);
     }
 
-    JSIWeakPointerValue(const JSIWeakPointerValue &) = delete;
+    jsi_weak_pointer_value_t(const jsi_weak_pointer_value_t &) = delete;
 
-    ~JSIWeakPointerValue() override {
+    ~jsi_weak_pointer_value_t() override {
       int err;
 
       err = js_delete_reference(env, ref);
       assert(err == 0);
     }
 
-    JSIWeakPointerValue &
-    operator=(const JSIWeakPointerValue &) = delete;
+    jsi_weak_pointer_value_t &
+    operator=(const jsi_weak_pointer_value_t &) = delete;
 
     inline js_value_t *
     value() const {
@@ -1139,52 +1376,92 @@ private:
     }
   };
 
-  struct JSIArrayBufferReference {
+  struct jsi_arraybuffer_reference {
     std::shared_ptr<jsi::MutableBuffer> buffer;
 
-    JSIArrayBufferReference(std::shared_ptr<jsi::MutableBuffer> &&buffer)
+    jsi_arraybuffer_reference(std::shared_ptr<jsi::MutableBuffer> &&buffer)
         : buffer(std::move(buffer)) {}
 
-    JSIArrayBufferReference(const JSIArrayBufferReference &) = delete;
+    jsi_arraybuffer_reference(const jsi_arraybuffer_reference &) = delete;
 
-    JSIArrayBufferReference &
-    operator=(const JSIArrayBufferReference &) = delete;
+    jsi_arraybuffer_reference &
+    operator=(const jsi_arraybuffer_reference &) = delete;
   };
 
-  struct JSINativeStateReference {
+  struct jsi_arraybuffer_view_t : jsi::MutableBuffer {
+    js_env_t *env;
+    js_ref_t *ref;
+    uint8_t *data_;
+    size_t size_;
+
+    jsi_arraybuffer_view_t(js_env_t *env, js_value_t *arraybuffer)
+        : env(env) {
+      int err;
+
+      err = js_create_reference(env, arraybuffer, 1, &ref);
+      assert(err == 0);
+
+      err = js_get_arraybuffer_info(env, arraybuffer, reinterpret_cast<void **>(&data_), &size_);
+      assert(err == 0);
+    }
+
+    jsi_arraybuffer_view_t(const jsi_arraybuffer_view_t &) = delete;
+
+    ~jsi_arraybuffer_view_t() override {
+      int err;
+
+      err = js_delete_reference(env, ref);
+      assert(err == 0);
+    }
+
+    jsi_arraybuffer_view_t &
+    operator=(const jsi_arraybuffer_view_t &) = delete;
+
+    size_t
+    size() const override {
+      return size_;
+    }
+
+    uint8_t *
+    data() override {
+      return data_;
+    }
+  };
+
+  struct jsi_native_state_reference_t {
     static constexpr js_type_tag_t tag = {0x5a84bf0d0e22401b, 0x858564a9aca352c2};
 
     std::shared_ptr<jsi::NativeState> state;
 
-    JSINativeStateReference(std::shared_ptr<jsi::NativeState> &&state)
+    jsi_native_state_reference_t(std::shared_ptr<jsi::NativeState> &&state)
         : state(std::move(state)) {}
 
-    JSINativeStateReference(const JSINativeStateReference &) = delete;
+    jsi_native_state_reference_t(const jsi_native_state_reference_t &) = delete;
 
-    JSINativeStateReference &
-    operator=(const JSINativeStateReference &) = delete;
+    jsi_native_state_reference_t &
+    operator=(const jsi_native_state_reference_t &) = delete;
   };
 
-  struct JSIHostObjectReference {
+  struct jsi_host_object_reference_t {
     static constexpr js_type_tag_t tag = {0xc7096ad6f55c4256, 0x8083785f64f282fc};
 
-    JSIRuntime &runtime;
+    jsi_runtime_t &runtime;
     std::shared_ptr<jsi::HostObject> object;
 
-    JSIHostObjectReference(JSIRuntime &runtime, std::shared_ptr<jsi::HostObject> &&object)
+    jsi_host_object_reference_t(jsi_runtime_t &runtime, std::shared_ptr<jsi::HostObject> &&object)
         : runtime(runtime),
           object(std::move(object)) {}
 
-    JSIHostObjectReference(const JSIHostObjectReference &) = delete;
+    jsi_host_object_reference_t(const jsi_host_object_reference_t &) = delete;
 
-    JSIHostObjectReference &
-    operator=(const JSIHostObjectReference &) = delete;
+    jsi_host_object_reference_t &
+    operator=(const jsi_host_object_reference_t &) = delete;
 
     static js_value_t *
     get(js_env_t *env, js_value_t *property, void *data) {
       int err;
 
-      auto ref = static_cast<JSIHostObjectReference *>(data);
+      auto ref = static_cast<jsi_host_object_reference_t *>(data);
 
       jsi::Value value;
 
@@ -1209,7 +1486,7 @@ private:
     set(js_env_t *env, js_value_t *property, js_value_t *value, void *data) {
       int err;
 
-      auto ref = static_cast<JSIHostObjectReference *>(data);
+      auto ref = static_cast<jsi_host_object_reference_t *>(data);
 
       try {
         ref->object->set(ref->runtime, ref->runtime.make<jsi::PropNameID>(property), ref->runtime.as(value));
@@ -1232,7 +1509,7 @@ private:
     ownKeys(js_env_t *env, void *data) {
       int err;
 
-      auto ref = static_cast<JSIHostObjectReference *>(data);
+      auto ref = static_cast<jsi_host_object_reference_t *>(data);
 
       std::vector<jsi::PropNameID> keys;
 
@@ -1263,26 +1540,26 @@ private:
     }
   };
 
-  struct JSIHostFunctionReference {
+  struct jsi_host_function_reference_t {
     static constexpr js_type_tag_t tag = {0xfab8af594a3d4e86, 0xbedeafddfc1ef064};
 
-    JSIRuntime &runtime;
+    jsi_runtime_t &runtime;
     jsi::HostFunctionType function;
 
-    JSIHostFunctionReference(JSIRuntime &runtime, jsi::HostFunctionType function)
+    jsi_host_function_reference_t(jsi_runtime_t &runtime, jsi::HostFunctionType function)
         : runtime(runtime),
           function(function) {}
 
-    JSIHostFunctionReference(const JSIHostFunctionReference &) = delete;
+    jsi_host_function_reference_t(const jsi_host_function_reference_t &) = delete;
 
-    JSIHostFunctionReference &
-    operator=(const JSIHostFunctionReference &) = delete;
+    jsi_host_function_reference_t &
+    operator=(const jsi_host_function_reference_t &) = delete;
 
     static js_value_t *
     call(js_env_t *env, js_callback_info_t *info) {
       int err;
 
-      JSIHostFunctionReference *ref;
+      jsi_host_function_reference_t *ref;
 
       size_t argc;
       err = js_get_callback_info(env, info, &argc, nullptr, nullptr, nullptr);
@@ -1321,6 +1598,67 @@ private:
       }
 
       return ref->runtime.as(value);
+    }
+  };
+
+  struct jsi_instrumentation_t : jsi::Instrumentation {
+    static jsi_instrumentation_t instance;
+
+    std::string
+    getRecordedGCStats() override {
+      return "";
+    }
+
+    std::unordered_map<std::string, int64_t>
+    getHeapInfo(bool) override {
+      return std::unordered_map<std::string, int64_t>{};
+    }
+
+    void
+    collectGarbage(std::string) override {}
+
+    void
+    startTrackingHeapObjectStackTraces(
+      std::function<void(
+        uint64_t,
+        std::chrono::microseconds,
+        std::vector<HeapStatsUpdate>
+      )>
+    ) override {}
+
+    void
+    stopTrackingHeapObjectStackTraces() override {}
+
+    void
+    startHeapSampling(size_t) override {}
+
+    void
+    stopHeapSampling(std::ostream &) override {}
+
+    void
+    createSnapshotToFile(const std::string &, const HeapSnapshotOptions &options = {false}) override {}
+
+    void
+    createSnapshotToStream(std::ostream &, const HeapSnapshotOptions &options = {false}) override {}
+
+    std::string
+    flushAndDisableBridgeTrafficTrace() override {
+      std::abort();
+    }
+
+    void
+    writeBasicBlockProfileTraceToFile(const std::string &) const override {
+      std::abort();
+    }
+
+    void
+    dumpOpcodeStats(std::ostream &os) const override {
+      std::abort();
+    }
+
+    void
+    dumpProfilerSymbolsToFile(const std::string &) const override {
+      std::abort();
     }
   };
 };
