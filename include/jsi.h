@@ -27,6 +27,15 @@ struct jsi_runtime_t : jsi::Runtime {
 
   jsi_runtime_t(const jsi_runtime_t &) = delete;
 
+  ~jsi_runtime_t() override {
+    for (auto &entry : runtimeData) {
+      auto data = entry.second.first;
+      auto deleter = entry.second.second;
+
+      deleter(data);
+    }
+  }
+
   jsi_runtime_t &
   operator=(const jsi_runtime_t &) = delete;
 
@@ -1064,7 +1073,53 @@ struct jsi_runtime_t : jsi::Runtime {
     return as(value);
   }
 
+  jsi::Value
+  createEvalError(const jsi::String &message) override {
+    return global()
+      .getPropertyAsFunction(*this, "EvalError")
+      .call(*this, jsi::Value(*this, message));
+  }
+
+  jsi::Value
+  createURIError(const jsi::String &message) override {
+    return global()
+      .getPropertyAsFunction(*this, "URIError")
+      .call(*this, jsi::Value(*this, message));
+  }
+
+  jsi::ICast *
+  castInterface(const jsi::UUID &) override {
+    return nullptr;
+  }
+
+  void
+  setRuntimeDataImpl(const jsi::UUID &uuid, const void *data, void (*deleter)(const void *data)) override {
+    auto it = runtimeData.find(uuid);
+
+    if (it != runtimeData.end()) {
+      auto old = it->second.first;
+      auto oldDeleter = it->second.second;
+
+      oldDeleter(old);
+
+      it->second = {data, deleter};
+    } else {
+      runtimeData.emplace(uuid, std::make_pair(data, deleter));
+    }
+  }
+
+  const void *
+  getRuntimeDataImpl(const jsi::UUID &uuid) override {
+    auto it = runtimeData.find(uuid);
+
+    if (it == runtimeData.end()) return nullptr;
+
+    return it->second.first;
+  }
+
 private:
+  std::unordered_map<jsi::UUID, std::pair<const void *, void (*)(const void *)>, jsi::UUID::Hash> runtimeData;
+
   static constexpr size_t
   elementSize(js_typedarray_type_t type) {
     switch (type) {
