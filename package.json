@@ -12,6 +12,8 @@
   },
   "homepage": "https://github.com/holepunchto/libjsi#readme",
   "devDependencies": {
-    "cmake-fetch": "^1.0.0"
+    "cmake-fetch": "^1.6.0",
+    "cmake-prelude": "^0.1.16",
+    "cmake-test": "^0.1.6"
   }
 }

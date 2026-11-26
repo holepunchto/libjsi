@@ -136,7 +136,9 @@ struct jsi_runtime_t : jsi::Runtime {
 
   jsi::Instrumentation &
   instrumentation() override {
-    return jsi_instrumentation_t::instance;
+    static jsi_instrumentation_t instance;
+
+    return instance;
   }
 
   PointerValue *
@@ -1680,8 +1682,6 @@ private:
   };
 
   struct jsi_instrumentation_t : jsi::Instrumentation {
-    static jsi_instrumentation_t instance;
-
     std::string
     getRecordedGCStats() override {
       return "";
